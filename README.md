@@ -26,6 +26,20 @@ in a git repo as a CI/CD gate; these two scan **actual running systems**.
 
 ---
 
+## How it fits together
+
+Both scripts read live state and report findings.
+
+```mermaid
+flowchart LR
+  host[RHEL 10 host<br>SSH, firewall, SELinux,<br>auditd, updates, accounts] --> rhel["rhel10_bio_check.py<br>runs on the host"]
+  cluster[OpenShift cluster<br>RBAC, audit logging, encryption, SCCs,<br>network policies, Route TLS, workloads] -- "oc or kubectl" --> ocp["openshift_bio_check.py<br>runs anywhere you are logged in"]
+  rhel --> out[Findings per<br>BIO2 control category]
+  ocp --> out
+  out --> report[Report for an auditor]
+  out --> code[Exit code<br>gate for automation]
+```
+
 ## 1. `rhel10_bio_check.py` — RHEL 10 host
 
 ### Usage
