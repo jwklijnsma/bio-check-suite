@@ -1,0 +1,116 @@
+{{- $oidc := .Values.auth.oidc }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "bio.fullname" . }}
+  labels: {{- include "bio.labels" . | nindent 4 }}
+spec:
+  replicas: 1                   # sessions and the queue live in one process
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "bio.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "bio.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "bio.serviceAccount" . }}
+      automountServiceAccountToken: {{ .Values.clusterScan.enabled }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- if not (include "bio.openshift" .) }}
+        fsGroup: 1000           # OpenShift chooses its own
+        {{- end }}
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: BIO_MAX_UPLOAD_MB
+              value: {{ .Values.maxUploadMb | quote }}
+            - name: BIO_CLUSTER_SCAN_HOURS
+              value: {{ ternary .Values.clusterScan.everyHours 0 .Values.clusterScan.enabled | quote }}
+            {{- with .Values.clusterScan.name }}
+            - name: BIO_CLUSTER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.auth.existingSecret }}
+            - name: BIO_WEB_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ . }}, key: token}}
+            {{- end }}
+            {{- with .Values.auth.allowedIPs }}
+            - name: BIO_API_ALLOWED_IPS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.auth.trustProxy }}
+            - name: BIO_TRUST_PROXY
+              value: "1"
+            {{- end }}
+            {{- if $oidc.issuer }}
+            - name: BIO_OIDC_ISSUER
+              value: {{ $oidc.issuer | quote }}
+            - name: BIO_OIDC_CLIENT_ID
+              value: {{ $oidc.clientId | quote }}
+            - name: BIO_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ required "auth.oidc.existingSecret is required with auth.oidc.issuer" $oidc.existingSecret }}, key: client-secret}}
+            - name: BIO_PUBLIC_URL
+              value: {{ required "auth.oidc.publicUrl is required with auth.oidc.issuer" $oidc.publicUrl | quote }}
+            - name: BIO_OIDC_ALLOWED_GROUPS
+              value: {{ $oidc.allowedGroups | quote }}
+            {{- end }}
+            - name: BIO_GIT_ALLOWED_HOSTS
+              value: {{ .Values.git.allowedHosts | quote }}
+            {{- if .Values.git.existingSecret }}
+            - name: BIO_GIT_TOKEN_HOST
+              value: {{ required "git.tokenHost is required with git.existingSecret" .Values.git.tokenHost | quote }}
+            - name: BIO_GIT_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ .Values.git.existingSecret }}, key: token}}
+            {{- end }}
+            {{- if .Values.ollama.host }}
+            - name: BIO_OLLAMA_HOST
+              value: {{ .Values.ollama.host | quote }}
+            - name: BIO_OLLAMA_MODEL
+              value: {{ required "ollama.model is required with ollama.host" .Values.ollama.model | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (include "bio.fullname" .) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {sizeLimit: 2Gi}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

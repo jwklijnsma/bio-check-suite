@@ -1,44 +1,57 @@
-# BIO Runtime Checks — RHEL 10 & OpenShift
+# BIO Check Suite
 
-Two standalone, dependency-free (Python 3 stdlib only) scripts that check
-**live system/cluster state** against a practical **Baseline
-Informatiebeveiliging Overheid (BIO2)**-inspired hardening baseline:
+Checks code, clusters and RHEL 10 hosts against a practical baseline inspired by the **Baseline
+Informatiebeveiliging Overheid (BIO2)**, and writes a `plan.md` with the steps to fix what it finds.
 
-| Script | Runs on | Checks |
-|---|---|---|
-| `rhel10_bio_check.py` | A RHEL 10 host, directly | SSH, firewall, SELinux, auditd, updates, accounts |
-| `openshift_bio_check.py` | Anywhere with `oc`/`kubectl` logged into a cluster | kubeadmin, RBAC, audit logging, encryption, SCCs, network policies, Route TLS, workload hardening |
+![The plan in the web GUI](docs/assets/plan.png)
 
-Each file is fully self-contained — no shared imports, no third-party
-dependencies — so you can copy just the one you need.
+| | Checks |
+|---|---|
+| **Code scanner** | Secrets, cryptography, injection, Ansible, Helm, OpenShift manifests, Dockerfiles, Compose, GitHub and GitLab CI |
+| **Cluster** | OpenShift and Kubernetes: cluster-admin, privileged pods, network policies, TLS, audit log, encryption, SCCs, Pod Security |
+| **RHEL 10 host** | SSH, firewall, SELinux, auditd, updates, accounts |
 
 > [!IMPORTANT]
-> `control_category` values (e.g. *"Toegangsbeveiliging"*, *"Hardening"*,
-> *"Cryptografie"*) are generic BIO2 control categories, not verbatim official
-> BIO2 article/measure numbers. These are heuristic hardening checks, not a
-> certified compliance attestation — cross-check findings against the
-> authoritative BIO2 document and BIO2 v1.3 control list from
+> These are heuristic checks, not a compliance attestation. The control numbers follow ISO/IEC 27002:2022,
+> which part 2 of BIO2 uses as well. Compare findings with the official documents on
 > [bio-overheid.nl](https://www.bio-overheid.nl/).
 
-This is a **different tool** from the static `bio_pipeline_check.py`
-Ansible/Helm/OpenShift-manifest linter built earlier — that one scans files
-in a git repo as a CI/CD gate; these two scan **actual running systems**.
+## Run it in a cluster
+
+```bash
+helm upgrade --install bio oci://ghcr.io/jwklijnsma/charts/bio-check-suite -n bio --create-namespace
+kubectl port-forward -n bio svc/bio-bio-check-suite 8080:80
+kubectl exec -n bio deploy/bio-bio-check-suite -- cat /data/web-token      # to log in
+```
+
+It scans the cluster right away and then every 24 hours, with read-only rights. Ingress, Route, single sign-on
+and private repositories: [Run in a cluster](docs/kubernetes.md).
+
+## Scan code
+
+```bash
+pip install git+https://github.com/jwklijnsma/bio-check-suite
+bio-suite scan .                     # writes plan.md, exit code 1 from severity high
+bio-suite serve --no-token           # the web GUI on http://127.0.0.1:8080
+```
+
+```bash
+docker run --rm -v "$PWD:/work" -w /work --user "$(id -u):0" ghcr.io/jwklijnsma/bio-check-suite scan . -o plan.md
+```
+
+All rules: [Code scanner](docs/code-scanner.md). What the plan looks like: [The plan](docs/plan.md).
 
 ---
 
-## How it fits together
+# The standalone scripts
 
-Both scripts read live state and report findings.
+Each script is one file that also works without the suite. The first two need only Python 3; copy the one you need.
 
-```mermaid
-flowchart LR
-  host[RHEL 10 host<br>SSH, firewall, SELinux,<br>auditd, updates, accounts] --> rhel["rhel10_bio_check.py<br>runs on the host"]
-  cluster[OpenShift cluster<br>RBAC, audit logging, encryption, SCCs,<br>network policies, Route TLS, workloads] -- "oc or kubectl" --> ocp["openshift_bio_check.py<br>runs anywhere you are logged in"]
-  rhel --> out[Findings per<br>BIO2 control category]
-  ocp --> out
-  out --> report[Report for an auditor]
-  out --> code[Exit code<br>gate for automation]
-```
+| Script | Runs on |
+|---|---|
+| `rhel10_bio_check.py` | A RHEL 10 host, directly |
+| `openshift_bio_check.py` | Anywhere with `oc`/`kubectl` logged into a cluster |
+| `bio_pipeline_check.py` | A CI pipeline; needs PyYAML |
 
 ## 1. `rhel10_bio_check.py` — RHEL 10 host
 
@@ -123,7 +136,7 @@ access there.
 
 ---
 
-## Exit codes (both scripts)
+## Exit codes
 
 | Code | Meaning |
 |---|---|
@@ -145,8 +158,8 @@ specific `oc`/`kubectl` path.
 ## Testing
 
 ```bash
-pip install pytest
-pytest -v test_rhel10_bio_check.py test_openshift_bio_check.py
+pip install -e ".[dev]"
+python -m pytest -q
 ```
 
 Tests mock `subprocess`/the cluster client so they run without a real RHEL
@@ -154,6 +167,7 @@ host or OpenShift cluster.
 
 ## Limitations
 
+- **Code scanner**: patterns on single lines, no data-flow analysis; see [Limitations](docs/limitations.md).
 - **RHEL script**: without root, `/etc/shadow` and some audit-rule checks
   degrade to an `INFO` finding rather than a hard pass/fail — always run with
   `sudo` for a complete scan.

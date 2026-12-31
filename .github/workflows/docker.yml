@@ -1,0 +1,195 @@
+name: docker
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+  # Called by the release workflow: a tag pushed with GITHUB_TOKEN does not start
+  # other workflows, so the release builds its image through this instead.
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref or commit to build
+        type: string
+        required: true
+      version:
+        description: Release version X.Y.Z, tagged as X.Y.Z and X.Y
+        type: string
+        required: false
+      dry_run:
+        description: Build and test, push nothing
+        type: boolean
+        default: false
+
+concurrency:
+  group: docker-${{ inputs.ref || github.ref }}
+  # Never cancel a publish half-way; superseded PR runs can go.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/bio-check-suite
+  PLATFORMS: linux/amd64,linux/arm64
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","projects"]') }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+      id-token: write       # keyless signing and build provenance (only used on pushes)
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      # The commit actually checked out; github.sha is the caller's when this is called.
+      - id: rev
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=v${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=sha-${{ steps.rev.outputs.short }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+
+      # 1. Build for amd64 only and load it, so the smoke test runs the real image.
+      - name: Build test image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: bio-check-suite:test
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ steps.rev.outputs.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        env:
+          IMAGE: bio-check-suite:test
+        run: |
+          set -euo pipefail
+          # The container works as an arbitrary user, without write access to its own files
+          # and without any rights, as on OpenShift.
+          hard=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --user 12345:0)
+          docker run --rm "${hard[@]}" "$IMAGE" --version
+          tar -C examples -cf - sample-repo | docker run --rm -i "${hard[@]}" --entrypoint sh "$IMAGE" \
+            -c 'tar -C /tmp -xf - && bio-suite scan /tmp/sample-repo -o - --fail-on never' > "$RUNNER_TEMP/plan.md"
+          grep -q "Remove privileged containers" "$RUNNER_TEMP/plan.md"
+
+          name="bio-smoke-$GITHUB_RUN_ID"
+          trap 'docker logs "$name" || true; docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" "${hard[@]}" --tmpfs /data:mode=0770,gid=0 -e BIO_WEB_TOKEN=ci-token-0123456789 "$IMAGE"
+          # curl inside the container's network, so parallel jobs on one runner do not fight over a port
+          call() { docker exec -i "$name" python -c "
+          import sys, urllib.request as u
+          r = u.Request('http://127.0.0.1:8080' + sys.argv[1], data=sys.argv[2].encode() if len(sys.argv) > 2 else None,
+                        headers={'Authorization': 'Bearer ci-token-0123456789', 'Content-Type': 'application/json'})
+          print(u.urlopen(r, timeout=10).read().decode())" "$@"; }
+          for _ in $(seq 30); do call /healthz >/dev/null 2>&1 && break; sleep 1; done
+          call / | grep -q 'id="root"'
+          id=$(call /api/scans '{"type":"git","url":"https://github.com/${{ github.repository }}"}' | jq -r .id)
+          for _ in $(seq 60); do state=$(call "/api/scans/$id" | jq -r .status); [ "$state" = done ] && break; sleep 1; done
+          test "$state" = done
+          call "/api/scans/$id/plan.md" | head -5
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request' && !inputs.dry_run
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 2. Multi-arch build (amd64 comes from the cache above); pushed except on PRs and dry runs.
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: ${{ github.event_name != 'pull_request' && !inputs.dry_run }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ steps.rev.outputs.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
+
+      # ---- after a push: scan, SBOM, signature, provenance (all by image digest, not by tag) ----
+      - name: Scan the image for vulnerabilities
+        if: github.event_name != 'pull_request' && !inputs.dry_run
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          # Report first, tune the noise, then set this to "1" to make a fixable HIGH/CRITICAL finding fail the build
+          exit-code: "0"
+
+      - name: Generate the SBOM
+        if: github.event_name != 'pull_request' && !inputs.dry_run
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          artifact-name: bio-check-suite-sbom.spdx.json
+
+      - name: Install cosign
+        if: github.event_name != 'pull_request' && !inputs.dry_run
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the image (keyless, GitHub OIDC)
+        if: github.event_name != 'pull_request' && !inputs.dry_run
+        env:
+          IMAGE_REF: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE_REF"
+
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request' && !inputs.dry_run
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Summary
+        if: github.event_name != 'pull_request'
+        run: |
+          {
+            if [ "${{ inputs.dry_run }}" = true ]; then echo "### Dry run: built, not pushed"; else echo "### Published"; fi
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

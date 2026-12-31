@@ -1,0 +1,7 @@
+# Files that contain the patterns the scanner looks for on purpose
+examples
+tests
+test_*.py
+biosuite/codescan.py
+biosuite/catalog.py
+bio_pipeline_check.py

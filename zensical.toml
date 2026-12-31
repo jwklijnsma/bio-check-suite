@@ -1,19 +1,25 @@
-# BIO Runtime Checks documentation - built with Zensical (https://zensical.org), same design as shift-mox
+# BIO Check Suite documentation - built with Zensical (https://zensical.org), same design as shift-mox
 #   pip install -r requirements-docs.txt
 #   zensical serve            # preview on http://localhost:8000
 #   zensical build --strict   # what CI runs
 
 [project]
-site_name = "BIO Runtime Checks"
-site_description = "Dependency-free BIO2 hardening checks for live RHEL 10 hosts and OpenShift clusters"
+site_name = "BIO Check Suite"
+site_description = "BIO2 baseline checks for code, clusters and RHEL hosts, with a web GUI and a plan to fix the findings"
 site_url = "https://jwklijnsma.github.io/bio-check-suite/"
 repo_url = "https://github.com/jwklijnsma/bio-check-suite"
 repo_name = "jwklijnsma/bio-check-suite"
 edit_uri = "edit/main/docs/"
-copyright = "BIO Runtime Checks - heuristic hardening checks, not a compliance attestation"
+copyright = "BIO Check Suite - heuristic hardening checks, not a compliance attestation"
 nav = [
   { "Home" = "index.md" },
+  { "Web GUI" = [
+    { "Web GUI" = "web-gui.md" },
+    { "Run in a cluster" = "kubernetes.md" },
+    { "The plan" = "plan.md" },
+  ] },
   { "Checks" = [
+    { "Code scanner" = "code-scanner.md" },
     { "RHEL 10 host" = "rhel10.md" },
     { "OpenShift cluster" = "openshift.md" },
   ] },

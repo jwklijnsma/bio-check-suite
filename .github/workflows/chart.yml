@@ -1,0 +1,87 @@
+name: chart
+
+# Lints the Helm chart, checks the manifests for Kubernetes and OpenShift, and installs it in a
+# throwaway cluster to run a real cluster scan.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chart-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CHART: charts/bio-check-suite
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - run: helm lint --strict "$CHART"
+      - name: Render for Kubernetes and OpenShift
+        run: |
+          set -euo pipefail
+          helm template bio "$CHART" -n bio > /tmp/default.yaml
+          helm template bio "$CHART" -n bio --set ingress.enabled=true --set ingress.tlsSecret=tls \
+            --set auth.existingSecret=t --set git.existingSecret=g --set git.tokenHost=gitlab.com \
+            --set auth.oidc.issuer=https://idp.example.com --set auth.oidc.existingSecret=o \
+            --set auth.oidc.publicUrl=https://bio.example.com --set ollama.host=http://ollama:11434 --set ollama.model=m > /tmp/all.yaml
+          helm template bio "$CHART" -n bio --set openshift=true --set route.enabled=true > /tmp/openshift.yaml
+          ! grep -q "route.openshift.io" /tmp/default.yaml
+          grep -q "fsGroup" /tmp/default.yaml
+          ! grep -q "fsGroup" /tmp/openshift.yaml
+          grep -q "resourceNames: \[kubeadmin\]" /tmp/openshift.yaml
+      - name: Validate the manifests
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz -o /tmp/k.tgz
+          echo "95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73  /tmp/k.tgz" | sha256sum -c -
+          tar -xzf /tmp/k.tgz -C /tmp kubeconform
+          /tmp/kubeconform -strict -summary -skip Route /tmp/default.yaml /tmp/all.yaml /tmp/openshift.yaml
+
+  install:
+    needs: lint
+    runs-on: ubuntu-latest      # has kind and kubectl
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Cluster and image
+        run: |
+          docker build -t bio-check-suite:ci .
+          kind create cluster --wait 120s
+          kind load docker-image bio-check-suite:ci
+      - name: Install in a namespace that enforces the restricted level
+        run: |
+          kubectl create namespace bio
+          kubectl label namespace bio pod-security.kubernetes.io/enforce=restricted
+          helm install bio "$CHART" -n bio --wait --timeout 3m \
+            --set image.repository=bio-check-suite --set image.tag=ci --set image.pullPolicy=Never --set clusterScan.name=ci
+      - name: The first cluster scan finishes, and every check could read what it needs
+        run: |
+          set -euo pipefail
+          kubectl -n bio port-forward svc/bio-bio-check-suite 8080:80 >/dev/null &
+          sleep 3
+          token=$(kubectl -n bio exec deploy/bio-bio-check-suite -- cat /data/web-token)
+          for _ in $(seq 60); do
+            curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8080/api/scans > /tmp/scans.json || true
+            [ "$(jq -r '.scans[0].status' /tmp/scans.json)" = done ] && break
+            sleep 1
+          done
+          jq . /tmp/scans.json
+          test "$(jq -r '.scans[0] | "\(.status) \(.kind) \(.name) \(.gaps)"' /tmp/scans.json)" = "done cluster ci 0"
+          id=$(jq -r '.scans[0].id' /tmp/scans.json)
+          curl -fsS -H "Authorization: Bearer $token" "http://127.0.0.1:8080/api/scans/$id/plan.md" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: What went wrong
+        if: failure()
+        run: |
+          kubectl -n bio get all,pvc
+          kubectl -n bio describe pods
+          kubectl -n bio logs deploy/bio-bio-check-suite --tail=100

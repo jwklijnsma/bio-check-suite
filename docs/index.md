@@ -1,10 +1,25 @@
-# BIO Runtime Checks
+# BIO Check Suite
 
-**Check the live state of RHEL 10 hosts and OpenShift clusters** against a practical
-hardening baseline inspired by the Baseline Informatiebeveiliging Overheid (BIO2).
-Two standalone scripts, Python 3 standard library only — copy the one you need.
+**Check code, clusters and RHEL hosts** against a practical baseline inspired by the Baseline
+Informatiebeveiliging Overheid (BIO2), and get a `plan.md` with the steps to fix what it finds.
 
 <div class="grid cards" markdown>
+
+-   :material-monitor-dashboard: **[Web GUI](web-gui.md)**
+
+    Scan a repository, an upload or the cluster, and work through the plan.
+
+-   :material-kubernetes: **[Run in a cluster](kubernetes.md)**
+
+    Helm chart for Kubernetes and OpenShift, with read-only access and single sign-on.
+
+-   :material-code-tags-check: **[Code scanner](code-scanner.md)**
+
+    Secrets, crypto, injection, Ansible, Helm, OpenShift, Docker and CI.
+
+-   :material-clipboard-check: **[The plan](plan.md)**
+
+    What to do first, how, and how to check it.
 
 -   :simple-redhat: **[RHEL 10 host](rhel10.md)**
 
@@ -14,20 +29,7 @@ Two standalone scripts, Python 3 standard library only — copy the one you need
 
     kubeadmin, RBAC, audit logging, encryption, SCCs, network policies, Route TLS.
 
--   :material-console: **[CLI options](cli.md)**
-
-    JSON or text output, severity filters.
-
--   :material-numeric: **[Exit codes](exit-codes.md)**
-
-    Use the scripts as a gate in automation.
-
 </div>
-
-| Script | Runs on | Checks |
-|---|---|---|
-| `rhel10_bio_check.py` | A RHEL 10 host, directly | SSH, firewall, SELinux, auditd, updates, accounts |
-| `openshift_bio_check.py` | Anywhere with `oc`/`kubectl` logged into a cluster | kubeadmin, RBAC, audit logging, encryption, SCCs, network policies, Route TLS, workload hardening |
 
 !!! warning "Heuristic checks, not an attestation"
     `control_category` values (*Toegangsbeveiliging*, *Hardening*, *Cryptografie*, …) are
@@ -36,14 +38,16 @@ Two standalone scripts, Python 3 standard library only — copy the one you need
 
 ## How it fits together
 
-Both scripts read live state and report findings.
-
 ```mermaid
 flowchart LR
-  host[RHEL 10 host<br>SSH, firewall, SELinux,<br>auditd, updates, accounts] --> rhel["rhel10_bio_check.py<br>runs on the host"]
-  cluster[OpenShift cluster<br>RBAC, audit logging, encryption, SCCs,<br>network policies, Route TLS, workloads] -- "oc or kubectl" --> ocp["openshift_bio_check.py<br>runs anywhere you are logged in"]
-  rhel --> out[Findings per<br>BIO2 control category]
-  ocp --> out
-  out --> report[Report for an auditor]
-  out --> code[Exit code<br>gate for automation]
+  code[Code<br>git URL, upload, folder] --> scan[Code scanner]
+  cluster[Cluster<br>OpenShift or Kubernetes] -- "read-only API" --> live[Cluster checks]
+  host[RHEL 10 host] --> script[rhel10_bio_check.py] -- JSON --> plan
+  scan --> plan[Plan]
+  live --> plan
+  plan --> gui[Web GUI]
+  plan --> md[plan.md, JSON, SARIF]
 ```
+
+The scripts `rhel10_bio_check.py`, `openshift_bio_check.py` and `bio_pipeline_check.py` still work on
+their own: copy the one you need.

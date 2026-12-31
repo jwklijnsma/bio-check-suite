@@ -106,9 +106,8 @@ def is_root() -> bool:
 # --------------------------------------------------------------------------- #
 
 def parse_sshd_config(text: str) -> dict[str, str]:
-    """Parse sshd_config-style key/value pairs. Last occurrence wins, which
-    matches how OpenSSH itself applies Match-less top-level directives when
-    concatenating Include'd drop-in files in order."""
+    """Parse the global part of an sshd_config. The first value of a keyword wins, as in
+    OpenSSH itself (sshd_config(5)), and a `Match` block ends the global part."""
     config: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -117,22 +116,26 @@ def parse_sshd_config(text: str) -> dict[str, str]:
         parts = line.split(None, 1)
         if len(parts) != 2:
             continue
-        key, value = parts[0], parts[1].strip()
-        config[key.lower()] = value
+        key, value = parts[0].lower(), parts[1].strip()
+        if key == "match":
+            break
+        config.setdefault(key, value)
     return config
 
 
 def read_sshd_config(sshd_config_path: Path) -> dict[str, str]:
+    """Main file plus drop-ins. RHEL includes sshd_config.d/*.conf at the top of the main
+    file, so the drop-ins come first (in alphabetical order) and win."""
     merged: dict[str, str] = {}
-    if sshd_config_path.exists():
-        merged.update(parse_sshd_config(sshd_config_path.read_text(encoding="utf-8", errors="replace")))
     drop_in_dir = sshd_config_path.parent / "sshd_config.d"
-    if drop_in_dir.is_dir():
-        for f in sorted(drop_in_dir.glob("*.conf")):
-            try:
-                merged.update(parse_sshd_config(f.read_text(encoding="utf-8", errors="replace")))
-            except OSError:
-                continue
+    files = sorted(drop_in_dir.glob("*.conf")) if drop_in_dir.is_dir() else []
+    for f in [*files, sshd_config_path]:
+        try:
+            parsed = parse_sshd_config(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        for key, value in parsed.items():
+            merged.setdefault(key, value)
     return merged
 
 

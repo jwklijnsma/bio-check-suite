@@ -1,0 +1,83 @@
+image:
+  repository: ghcr.io/jwklijnsma/bio-check-suite
+  tag: ""                       # default: the appVersion of the chart
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# auto: OpenShift when the cluster has Routes. Set true or false when you render without a cluster.
+openshift: auto
+
+clusterScan:
+  enabled: true                 # creates read-only cluster roles
+  everyHours: 24                # 0: only by hand
+  name: ""                      # name of the cluster in reports
+
+auth:
+  # Secret with the key `token` (16 characters or more), for logging in and for scripts.
+  # Empty: the app makes a token and keeps it in its data volume, see the notes after installing.
+  existingSecret: ""
+  allowedIPs: ""                # networks that may use the token, for example 192.168.1.0/24
+  trustProxy: false             # take the client address from X-Forwarded-For
+  oidc:                         # single sign-on: Keycloak, authentik, ...
+    issuer: ""                  # https://keycloak.example.com/realms/example
+    clientId: bio-check-suite
+    existingSecret: ""          # Secret with the key `client-secret`
+    publicUrl: ""               # https://bio.example.com; redirect URI: <publicUrl>/auth/callback
+    allowedGroups: ""           # comma separated, from the `groups` claim; empty: everyone who can log in
+
+git:
+  allowedHosts: github.com,gitlab.com     # "*" allows any host, internal ones too
+  tokenHost: ""                 # private repositories: the token is only sent to this host
+  existingSecret: ""            # Secret with the key `token` (read-only access is enough)
+
+ollama:                         # optional suggestions by a local model
+  host: ""                      # http://ollama.example.com:11434
+  model: ""                     # qwen3-coder:30b
+
+maxUploadMb: 50
+extraEnv: []
+
+persistence:
+  enabled: true                 # false: scans and the generated token are gone after a restart
+  existingClaim: ""
+  storageClass: ""
+  size: 1Gi
+
+service:
+  type: ClusterIP
+  port: 80
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: bio.example.com
+  tlsSecret: ""                 # empty: no TLS, which this suite itself reports
+route:
+  enabled: false                # OpenShift; edge TLS with a redirect
+  host: ""
+
+networkPolicy:
+  enabled: true
+  from: []                      # who may connect to the GUI; empty: everyone
+
+serviceAccount:
+  name: ""
+  annotations: {}
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {memory: 1Gi}
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

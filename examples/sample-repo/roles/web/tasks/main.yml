@@ -1,0 +1,11 @@
+- name: Download the package
+  ansible.builtin.get_url:
+    url: https://example.com/web.tgz
+    dest: /tmp/web.tgz
+    validate_certs: false
+
+- name: Create the database user
+  community.postgresql.postgresql_user:
+    name: web
+    password: "{{ web_db_password }}"
+  become: true
