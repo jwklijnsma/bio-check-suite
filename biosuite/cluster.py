@@ -173,7 +173,7 @@ def scan(client=None, name: str = "") -> Result:
     except (requests.RequestException, OSError, ValueError) as exc:
         # better no result than an empty one that looks clean
         raise ClusterError(f"the API server cannot be reached ({exc.__class__.__name__})") from exc
-    openshift = "route.openshift.io" in groups
+    openshift = not groups.isdisjoint({"route.openshift.io"})
     version = client.version()
     if openshift and version:
         version = f"(Kubernetes {version})"         # /version does not give the OpenShift version

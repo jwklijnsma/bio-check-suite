@@ -441,7 +441,7 @@ class OpenShiftChecker:
             findings.extend(self._check_route(text, path))
         if "SecurityContextConstraints" in kinds:
             findings.extend(self._check_scc(text, path))
-        if "VirtualMachine" in kinds or "kubevirt.io" in text:
+        if "VirtualMachine" in kinds or re.search(r"\bkubevirt\.io\b", text):
             findings.extend(self._check_virtual_machine(text, path))
 
         return findings

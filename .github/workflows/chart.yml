@@ -35,9 +35,9 @@ jobs:
             --set auth.oidc.issuer=https://idp.example.com --set auth.oidc.existingSecret=o \
             --set auth.oidc.publicUrl=https://bio.example.com --set ollama.host=http://ollama:11434 --set ollama.model=m > /tmp/all.yaml
           helm template bio "$CHART" -n bio --set openshift=true --set route.enabled=true > /tmp/openshift.yaml
-          ! grep -q "route.openshift.io" /tmp/default.yaml
+          if grep -q "route.openshift.io" /tmp/default.yaml; then echo "::error::OpenShift rights on Kubernetes"; exit 1; fi
           grep -q "fsGroup" /tmp/default.yaml
-          ! grep -q "fsGroup" /tmp/openshift.yaml
+          if grep -q "fsGroup" /tmp/openshift.yaml; then echo "::error::fsGroup is refused by restricted-v2"; exit 1; fi
           grep -q "resourceNames: \[kubeadmin\]" /tmp/openshift.yaml
       - name: Validate the manifests
         run: |
@@ -72,7 +72,7 @@ jobs:
           token=$(kubectl -n bio exec deploy/bio-bio-check-suite -- cat /data/web-token)
           for _ in $(seq 60); do
             curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8080/api/scans > /tmp/scans.json || true
-            [ "$(jq -r '.scans[0].status' /tmp/scans.json)" = done ] && break
+            [ "$(jq -r '.scans[0].status' /tmp/scans.json)" = "done" ] && break
             sleep 1
           done
           jq . /tmp/scans.json
