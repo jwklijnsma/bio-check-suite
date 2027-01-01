@@ -1,0 +1,22 @@
+BIO Check Suite {{ .Chart.AppVersion }}
+
+Open the GUI:
+{{- if .Values.route.enabled }}
+  oc get route {{ include "bio.fullname" . }} -n {{ .Release.Namespace }}
+{{- else if .Values.ingress.enabled }}
+  http{{ if .Values.ingress.tlsSecret }}s{{ end }}://{{ .Values.ingress.host }}
+{{- else }}
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "bio.fullname" . }} 8080:{{ .Values.service.port }}
+  http://localhost:8080
+{{- end }}
+{{- if .Values.auth.oidc.issuer }}
+
+Log in with single sign-on.
+{{- else if .Values.auth.existingSecret }}
+
+Log in with the token from the secret {{ .Values.auth.existingSecret }}.
+{{- else }}
+
+Get the access token:
+  kubectl exec -n {{ .Release.Namespace }} deploy/{{ include "bio.fullname" . }} -- cat /data/web-token
+{{- end }}

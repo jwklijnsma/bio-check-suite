@@ -41,6 +41,7 @@ jobs:
       skip: ${{ steps.next.outputs.skip }}
       sha: ${{ steps.next.outputs.sha }}
       tag: ${{ steps.next.outputs.tag }}
+      version: ${{ steps.next.outputs.version }}
       previous: ${{ steps.next.outputs.previous }}
     steps:
       - name: Release only from main
@@ -97,6 +98,7 @@ jobs:
           fi
           echo "${last:-none} -> v$next" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "tag=v$next" >> "$GITHUB_OUTPUT"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
   checks:
@@ -154,6 +156,12 @@ jobs:
             echo "git fetch --tags && git checkout $TAG"
             echo '```'
             echo
+            echo "Image: \`ghcr.io/${GITHUB_REPOSITORY,,}:${TAG#v}\`"
+            echo
+            echo '```bash'
+            echo "helm upgrade --install bio oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/${GITHUB_REPOSITORY#*/} --version ${TAG#v} -n bio --create-namespace"
+            echo '```'
+            echo
             echo "Docs: https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/"
             echo
             cat generated.md
@@ -171,3 +179,40 @@ jobs:
         if: env.DRY_RUN == 'true'
         run: |
           echo "### Dry run: would release $TAG at ${SHA:0:7} (nothing tagged)" >> "$GITHUB_STEP_SUMMARY"
+
+  # A tag made with GITHUB_TOKEN starts no other workflows, so the image and chart are built here.
+  image:
+    needs: [plan, github]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      dry_run: ${{ inputs.dry_run }}
+
+  chart:
+    needs: [plan, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - run: helm package charts/bio-check-suite --version "${TAG#v}" --app-version "${TAG#v}" -d dist
+      - name: Push to ghcr.io
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push dist/*.tgz "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"

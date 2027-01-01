@@ -1,9 +1,10 @@
 # Testing
 
 ```bash
-pip install pytest
-pytest -v test_rhel10_bio_check.py test_openshift_bio_check.py
+pip install -e ".[dev]"
+python -m pytest -q
 ```
 
-Tests mock `subprocess`/the cluster client so they run without a real RHEL
-host or OpenShift cluster.
+The tests need no RHEL host and no cluster: commands are mocked, and the cluster checks run against a
+small fake API server. CI also builds the image and installs the chart in a throwaway Kubernetes cluster,
+where a real scan has to finish without gaps.

@@ -1,0 +1,12 @@
+apiVersion: v2
+name: bio-check-suite
+description: BIO2 baseline checks for code, this cluster and RHEL hosts, with a web GUI and a plan.md to fix the findings
+type: application
+# The release workflow sets both to the version of the release.
+version: 0.2.0
+appVersion: "0.2.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/jwklijnsma/bio-check-suite
+sources:
+  - https://github.com/jwklijnsma/bio-check-suite
+keywords: [security, compliance, bio, bio2, openshift, kubernetes]
